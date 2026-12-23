@@ -1,0 +1,6 @@
+{
+  "name": "TULLAB PRO | طلاب برو",
+  "description": "Study Smart. Save More. ادرس بذكاء، ووفر أكثر. Student platform with verified offers, university news, and an AI study assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

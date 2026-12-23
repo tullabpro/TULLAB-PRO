@@ -1,0 +1,303 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --brand-primary: #7655D9;
+  --brand-dark: #17152B;
+  --brand-lavender: #BDA7FF;
+  --bg-light: #F7F6FA;
+  --surface-white: #FFFFFF;
+  --text-main: #20202A;
+}
+
+.dark {
+  --bg-light: #100E1F;
+  --surface-white: #1A1730;
+  --text-main: #F3F2F8;
+}
+
+html {
+  font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  scroll-behavior: smooth;
+}
+
+html[dir="ltr"] {
+  font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+}
+
+body {
+  background-color: var(--bg-light);
+  color: var(--text-main);
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for filter strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Splash Screen Animations */
+@keyframes splashFadeScale {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes splashLineDraw {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.animate-splash-brand {
+  animation: splashFadeScale 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-splash-line {
+  animation: splashLineDraw 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.35s forwards;
+  opacity: 0;
+}
+
+.animate-splash-slogan {
+  animation: splashFadeScale 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.45s forwards;
+  opacity: 0;
+}
+
+/* Robot mascot gentle motion, head tilt & blinking */
+@keyframes robotFloat {
+  0%, 100% {
+    transform: translateY(0.5px);
+  }
+  50% {
+    transform: translateY(-2.2px);
+  }
+}
+
+@keyframes robotHeadTilt {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  28% {
+    transform: rotate(-3deg);
+  }
+  72% {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes robotBlink {
+  0%, 40%, 44%, 86%, 90%, 100% {
+    transform: scaleY(1);
+  }
+  42%, 88% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes robotAntenna {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-7deg);
+  }
+  75% {
+    transform: rotate(7deg);
+  }
+}
+
+@keyframes aiButtonGlow {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+.animate-robot-float {
+  animation: robotFloat 3.4s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.animate-robot-head {
+  animation: robotHeadTilt 5.6s ease-in-out infinite;
+  transform-origin: 40px 54px;
+}
+
+.animate-robot-blink {
+  animation: robotBlink 4.6s ease-in-out infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+.animate-robot-antenna {
+  animation: robotAntenna 3.8s ease-in-out infinite;
+  transform-origin: 40px 22px;
+}
+
+.animate-ai-glow {
+  animation: aiButtonGlow 3.6s ease-in-out infinite;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-robot-float,
+  .animate-robot-head,
+  .animate-robot-blink,
+  .animate-robot-antenna,
+  .animate-ai-glow,
+  .animate-splash-brand,
+  .animate-splash-line,
+  .animate-splash-slogan {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+/* Safe area padding for iOS notch / home bar */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Clean Print rules for AI summaries */
+@media print {
+  @page {
+    margin: 14mm 14mm 16mm 14mm;
+    size: A4 portrait;
+  }
+
+  html,
+  body,
+  #root {
+    background: #FFFFFF !important;
+    color: #20202A !important;
+    height: auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Strip app shell spacing, dark backgrounds, and decorative layers */
+  #root > div,
+  main {
+    display: block !important;
+    position: static !important;
+    background: #FFFFFF !important;
+    color: #20202A !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-area {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #FFFFFF !important;
+    color: #20202A !important;
+    overflow: visible !important;
+  }
+
+  /* Force crisp readable dark ink on white paper even when app is in Dark Mode */
+  .print-area,
+  .print-area p,
+  .print-area li,
+  .print-area dd,
+  .print-area span {
+    color: #20202A !important;
+  }
+
+  .print-area h1,
+  .print-area h2,
+  .print-area h3,
+  .print-area dt {
+    color: #17152B !important;
+  }
+
+  .print-area h4,
+  .print-area .print-accent {
+    color: #5B3FC4 !important;
+  }
+
+  .print-area .print-card {
+    background: #F7F6FA !important;
+    border: 1px solid #E4DFF3 !important;
+    border-radius: 10px !important;
+  }
+
+  .print-area .print-card-tint {
+    background: #EFEBF9 !important;
+    border: 1px solid #DDD6F3 !important;
+    border-radius: 10px !important;
+  }
+
+  .print-area [dir="rtl"],
+  .print-area[dir="rtl"] {
+    direction: rtl !important;
+    text-align: right !important;
+  }
+
+  .print-area [dir="ltr"],
+  .print-area[dir="ltr"] {
+    direction: ltr !important;
+    text-align: left !important;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+.print-only {
+  display: none;
+}
