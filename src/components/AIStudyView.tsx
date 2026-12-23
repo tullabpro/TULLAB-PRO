@@ -17,6 +17,9 @@ import {
   BookOpen,
   ClipboardCheck,
   X,
+  Lock,
+  LogIn,
+  UserPlus,
 } from 'lucide-react';
 import type { Language, StudyQuiz, StudySummary } from '../types.ts';
 import { t } from '../data/i18n.ts';
@@ -28,6 +31,12 @@ const SAVED_STORAGE_KEY = 'tullab_pro_saved_summaries_v1';
 interface AIStudyViewProps {
   lang: Language;
   isOnline: boolean;
+  isAuthenticated: boolean;
+  userId: string | null;
+  accessToken: string | null;
+  onRequireAuth: () => void;
+  onOpenLogin: () => void;
+  onOpenRegister: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -129,7 +138,17 @@ async function optimizeImageFile(file: File): Promise<{ base64: string; mimeType
   });
 }
 
-export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
+export function AIStudyView({
+  lang,
+  isOnline,
+  isAuthenticated,
+  userId,
+  accessToken,
+  onRequireAuth,
+  onOpenLogin,
+  onOpenRegister,
+  onNotify,
+}: AIStudyViewProps) {
   const strings = t(lang);
   const [mode, setMode] = useState<StudyMode>('summarize');
   const [outputLang, setOutputLang] = useState<Language>(lang);
@@ -156,15 +175,9 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
   const inFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Offline saved summaries
-  const [savedSummaries, setSavedSummaries] = useState<StudySummary[]>(() => {
-    try {
-      const raw = localStorage.getItem(SAVED_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as StudySummary[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Per-user saved summaries (never leaked to guests after sign-out)
+  const scopedStorageKey = userId ? `tullab_pro_saved_summaries_${userId}` : null;
+  const [savedSummaries, setSavedSummaries] = useState<StudySummary[]>([]);
 
   // Quiz state
   const [quizSourceText, setQuizSourceText] = useState('');
@@ -180,12 +193,43 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!isAuthenticated || !scopedStorageKey) {
+      setSavedSummaries([]);
+      setCurrentSummary(null);
+      setQuiz(null);
+      setGraded(false);
+      setSelectedAnswers({});
+      return;
+    }
     try {
-      localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(savedSummaries));
+      const rawScoped = localStorage.getItem(scopedStorageKey);
+      if (rawScoped) {
+        setSavedSummaries(JSON.parse(rawScoped) as StudySummary[]);
+        return;
+      }
+      const rawLegacy = localStorage.getItem(SAVED_STORAGE_KEY);
+      if (rawLegacy) {
+        const legacyItems = JSON.parse(rawLegacy) as StudySummary[];
+        if (Array.isArray(legacyItems) && legacyItems.length > 0) {
+          setSavedSummaries(legacyItems);
+          localStorage.setItem(scopedStorageKey, rawLegacy);
+          return;
+        }
+      }
+      setSavedSummaries([]);
+    } catch {
+      setSavedSummaries([]);
+    }
+  }, [isAuthenticated, scopedStorageKey]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !scopedStorageKey) return;
+    try {
+      localStorage.setItem(scopedStorageKey, JSON.stringify(savedSummaries));
     } catch {
       // Storage quota safeguard
     }
-  }, [savedSummaries]);
+  }, [isAuthenticated, scopedStorageKey, savedSummaries]);
 
   useEffect(() => {
     return () => {
@@ -279,6 +323,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
   };
 
   const handleSummarize = async () => {
+    if (!isAuthenticated || !accessToken) {
+      onRequireAuth();
+      return;
+    }
     if (inFlightRef.current || optimizingFile) return;
 
     if (!isOnline) {
@@ -324,7 +372,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
     try {
       const res = await fetch('/api/ai/summarize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           textContent,
@@ -338,11 +389,16 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
       });
 
       const rawText = await res.text();
-      let data: { summary?: Partial<StudySummary>; error?: string } = {};
+      let data: { summary?: Partial<StudySummary>; error?: string; code?: string } = {};
       try {
         data = rawText ? JSON.parse(rawText) : {};
       } catch {
         data = {};
+      }
+
+      if (res.status === 401) {
+        onRequireAuth();
+        return;
       }
 
       if (!res.ok || !data?.summary) {
@@ -392,6 +448,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
   };
 
   const handleSaveSummary = (s: StudySummary) => {
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
     setSavedSummaries((prev) => {
       if (prev.some((item) => item.id === s.id)) return prev;
       return [s, ...prev];
@@ -400,6 +460,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
   };
 
   const handleDeleteSummary = (id: string) => {
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
     setSavedSummaries((prev) => prev.filter((item) => item.id !== id));
     if (currentSummary?.id === id) setCurrentSummary(null);
   };
@@ -483,6 +547,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
   };
 
   const handleGenerateQuiz = async (overrideSource?: string) => {
+    if (!isAuthenticated || !accessToken) {
+      onRequireAuth();
+      return;
+    }
     if (inFlightRef.current) return;
     const src = (overrideSource ?? quizSourceText).trim();
     if (!isOnline) {
@@ -501,7 +569,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
     try {
       const res = await fetch('/api/ai/generate-quiz', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           sourceText: src,
@@ -511,6 +582,10 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
         }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        onRequireAuth();
+        return;
+      }
       if (!res.ok || !data?.quiz) {
         setErrorMsg(
           data?.error ||
@@ -588,6 +663,32 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
         </div>
       </section>
 
+      {/* Guest preview banner */}
+      {!isAuthenticated && (
+        <div className="no-print rounded-2xl bg-[#EFEBF9] dark:bg-[#241F3F] border border-[#DDD4F7] dark:border-[#342E54] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs font-semibold text-[#17152B] dark:text-[#EAE7F5] leading-relaxed flex items-start gap-2">
+            <Lock className="h-4 w-4 text-[#7655D9] dark:text-[#BDA7FF] shrink-0 mt-0.5" />
+            <span>{strings.guest.aiBanner}</span>
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="h-9 px-3 rounded-xl bg-[#7655D9] text-white text-xs font-bold hover:bg-[#6342CA] whitespace-nowrap"
+            >
+              {strings.profile.login}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenRegister}
+              className="h-9 px-3 rounded-xl bg-white dark:bg-[#1A1730] text-[#7655D9] dark:text-[#BDA7FF] border border-[#DDD4F7] dark:border-[#3A325F] text-xs font-bold hover:bg-[#F7F6FA] whitespace-nowrap"
+            >
+              {strings.profile.register}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Segmented Mode Tabs */}
       <div className="no-print flex items-center gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-[#1A1730] border border-[#ECE9F6] dark:border-[#2C2748] max-w-lg">
         {(
@@ -596,7 +697,9 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
             { id: 'quiz', label: strings.ai.modeQuiz, icon: ClipboardCheck },
             {
               id: 'saved',
-              label: `${strings.ai.modeSaved} (${savedSummaries.length})`,
+              label: isAuthenticated
+                ? `${strings.ai.modeSaved} (${savedSummaries.length})`
+                : strings.ai.modeSaved,
               icon: Bookmark,
             },
           ] as const
@@ -720,7 +823,13 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
 
               <button
                 type="button"
-                onClick={() => pdfInputRef.current?.click()}
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onRequireAuth();
+                    return;
+                  }
+                  pdfInputRef.current?.click();
+                }}
                 className="flex h-12 items-center justify-center gap-2 rounded-xl border border-dashed border-[#BDA7FF] bg-[#F7F6FA] dark:bg-[#241F3F] text-xs font-semibold text-[#17152B] dark:text-white hover:bg-[#EFEBF9] dark:hover:bg-[#2D274E] transition-colors"
               >
                 <FileText className="h-4 w-4 text-[#7655D9] dark:text-[#BDA7FF]" />
@@ -729,7 +838,13 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
 
               <button
                 type="button"
-                onClick={() => imageInputRef.current?.click()}
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onRequireAuth();
+                    return;
+                  }
+                  imageInputRef.current?.click();
+                }}
                 className="flex h-12 items-center justify-center gap-2 rounded-xl border border-dashed border-[#BDA7FF] bg-[#F7F6FA] dark:bg-[#241F3F] text-xs font-semibold text-[#17152B] dark:text-white hover:bg-[#EFEBF9] dark:hover:bg-[#2D274E] transition-colors"
               >
                 <ImageIcon className="h-4 w-4 text-[#7655D9] dark:text-[#BDA7FF]" />
@@ -738,7 +853,13 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
 
               <button
                 type="button"
-                onClick={() => cameraInputRef.current?.click()}
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onRequireAuth();
+                    return;
+                  }
+                  cameraInputRef.current?.click();
+                }}
                 className="flex h-12 items-center justify-center gap-2 rounded-xl border border-dashed border-[#BDA7FF] bg-[#F7F6FA] dark:bg-[#241F3F] text-xs font-semibold text-[#17152B] dark:text-white hover:bg-[#EFEBF9] dark:hover:bg-[#2D274E] transition-colors"
               >
                 <Camera className="h-4 w-4 text-[#7655D9] dark:text-[#BDA7FF]" />
@@ -1202,7 +1323,37 @@ export function AIStudyView({ lang, isOnline, onNotify }: AIStudyViewProps) {
       {/* SAVED OFFLINE SUMMARIES MODE */}
       {mode === 'saved' && (
         <div>
-          {savedSummaries.length === 0 ? (
+          {!isAuthenticated ? (
+            <div className="rounded-3xl bg-white dark:bg-[#1A1730] border border-[#ECE9F6] dark:border-[#2C2748] p-8 sm:p-10 text-center space-y-4">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F3EFFC] dark:bg-[#272245] text-[#7655D9] dark:text-[#BDA7FF]">
+                <Lock className="h-6 w-6" />
+              </div>
+              <h2 className="text-lg font-bold text-[#17152B] dark:text-white">
+                {strings.guest.savedTitle}
+              </h2>
+              <p className="mx-auto max-w-md text-sm leading-relaxed text-[#626074] dark:text-[#B5B0CC]">
+                {strings.guest.gateMessage}
+              </p>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenLogin}
+                  className="w-full sm:w-auto inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#7655D9] px-5 text-xs font-bold text-white hover:bg-[#6342CA]"
+                >
+                  <LogIn className="h-4 w-4" />
+                  {strings.profile.login}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenRegister}
+                  className="w-full sm:w-auto inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#F3EFFC] dark:bg-[#272245] px-5 text-xs font-bold text-[#7655D9] dark:text-[#BDA7FF] border border-[#DDD4F7] dark:border-[#3A325F] hover:bg-[#EAE3FA] dark:hover:bg-[#312A56]"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  {strings.profile.register}
+                </button>
+              </div>
+            </div>
+          ) : savedSummaries.length === 0 ? (
             <div className="rounded-3xl bg-white dark:bg-[#1A1730] border border-[#ECE9F6] dark:border-[#2C2748] p-10 text-center">
               <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F3EFFC] dark:bg-[#272245] text-[#7655D9] dark:text-[#BDA7FF]">
                 <Bookmark className="h-7 w-7" />

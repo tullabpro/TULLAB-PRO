@@ -169,6 +169,71 @@ function mapGeminiError(err: unknown, lang: 'ar' | 'en'): { status: number; mess
   };
 }
 
+async function requireMemberAuth(
+  req: express.Request,
+  res: express.Response,
+  safeLang: 'ar' | 'en'
+): Promise<boolean> {
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error:
+        safeLang === 'ar'
+          ? 'تعذر التحقق من الجلسة حالياً. يرجى المحاولة لاحقاً.'
+          : 'Unable to verify your session right now. Please try again later.',
+    });
+    return false;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({
+      code: 'AUTH_REQUIRED',
+      error:
+        safeLang === 'ar'
+          ? 'هذه الميزة متاحة للأعضاء فقط. سجّل دخولك أو أنشئ حساباً للاستفادة من جميع خدمات طلاب برو.'
+          : 'This feature is available to members only. Sign in or create an account to enjoy all TULLAB PRO services.',
+    });
+    return false;
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({
+      code: 'AUTH_REQUIRED',
+      error:
+        safeLang === 'ar'
+          ? 'هذه الميزة متاحة للأعضاء فقط. سجّل دخولك أو أنشئ حساباً للاستفادة من جميع خدمات طلاب برو.'
+          : 'This feature is available to members only. Sign in or create an account to enjoy all TULLAB PRO services.',
+    });
+    return false;
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin.auth.getUser(token);
+    if (error || !data?.user) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error:
+          safeLang === 'ar'
+            ? 'انتهت صلاحية الجلسة. يرجى تسجيل الدخول للمتابعة.'
+            : 'Your session has expired. Please sign in to continue.',
+      });
+      return false;
+    }
+    return true;
+  } catch {
+    res.status(401).json({
+      code: 'AUTH_REQUIRED',
+      error:
+        safeLang === 'ar'
+          ? 'تعذر التحقق من الجلسة. يرجى تسجيل الدخول مرة أخرى.'
+          : 'Could not verify your session. Please sign in again.',
+    });
+    return false;
+  }
+}
+
 // Health / configuration status (booleans only — never expose keys or URLs)
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -191,6 +256,10 @@ app.post('/api/ai/summarize', async (req, res) => {
   } = req.body ?? {};
 
   const safeLang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  if (!(await requireMemberAuth(req, res, safeLang))) {
+    return;
+  }
 
   const ai = getGeminiClient();
   if (!ai) {
@@ -384,6 +453,10 @@ app.post('/api/ai/generate-quiz', async (req, res) => {
   } = req.body ?? {};
 
   const safeLang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  if (!(await requireMemberAuth(req, res, safeLang))) {
+    return;
+  }
 
   const ai = getGeminiClient();
   if (!ai) {

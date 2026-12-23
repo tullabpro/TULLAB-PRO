@@ -1,4 +1,4 @@
-import { BellOff, CheckCheck, X } from 'lucide-react';
+import { BellOff, CheckCheck, Lock, LogIn, UserPlus, X } from 'lucide-react';
 import type { Language, NavTab, NotificationRecord } from '../types.ts';
 import { t } from '../data/i18n.ts';
 
@@ -6,22 +6,28 @@ interface NotificationsDrawerProps {
   open: boolean;
   onClose: () => void;
   lang: Language;
+  isAuthenticated: boolean;
   notifications: NotificationRecord[];
   onMarkAllRead: () => void;
   onNavigateTab: (tab: NavTab) => void;
+  onOpenLogin: () => void;
+  onOpenRegister: () => void;
 }
 
 export function NotificationsDrawer({
   open,
   onClose,
   lang,
+  isAuthenticated,
   notifications,
   onMarkAllRead,
   onNavigateTab,
+  onOpenLogin,
+  onOpenRegister,
 }: NotificationsDrawerProps) {
   if (!open) return null;
   const strings = t(lang);
-  const hasUnread = notifications.some((n) => !n.is_read);
+  const hasUnread = isAuthenticated && notifications.some((n) => !n.is_read);
 
   return (
     <div className="no-print fixed inset-0 z-50 flex justify-end bg-[#17152B]/45 backdrop-blur-sm">
@@ -52,7 +58,43 @@ export function NotificationsDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
-          {notifications.length === 0 ? (
+          {!isAuthenticated ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center px-5 space-y-4">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F3EFFC] dark:bg-[#272245] text-[#7655D9] dark:text-[#BDA7FF]">
+                <Lock className="h-6 w-6" />
+              </div>
+              <h3 className="text-base font-extrabold text-[#17152B] dark:text-white">
+                {strings.guest.gateTitle}
+              </h3>
+              <p className="text-xs sm:text-sm leading-relaxed text-[#626074] dark:text-[#B5B0CC]">
+                {strings.guest.notificationsBody}
+              </p>
+              <div className="flex w-full flex-col sm:flex-row gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenLogin();
+                  }}
+                  className="flex-1 h-11 rounded-xl bg-[#7655D9] px-4 text-xs font-bold text-white hover:bg-[#6342CA] flex items-center justify-center gap-1.5"
+                >
+                  <LogIn className="h-4 w-4" />
+                  {strings.profile.login}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenRegister();
+                  }}
+                  className="flex-1 h-11 rounded-xl bg-[#F3EFFC] dark:bg-[#272245] px-4 text-xs font-bold text-[#7655D9] dark:text-[#BDA7FF] border border-[#DDD4F7] dark:border-[#3A325F] flex items-center justify-center gap-1.5"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  {strings.profile.register}
+                </button>
+              </div>
+            </div>
+          ) : notifications.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center px-6">
               <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F7F6FA] dark:bg-[#272245] text-[#7655D9] dark:text-[#BDA7FF]">
                 <BellOff className="h-7 w-7" />

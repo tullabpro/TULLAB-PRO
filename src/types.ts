@@ -98,6 +98,9 @@ export interface ComplaintRecord {
   category: 'offer' | 'business' | 'technical' | 'account' | 'suggestion' | 'other';
   subject: string;
   details: string;
+  full_name?: string | null;
+  governorate_id?: string | null;
+  contact_phone?: string | null;
   status: 'submitted' | 'in_review' | 'resolved' | 'closed';
   admin_response: string | null;
   created_at: string;
@@ -152,6 +155,7 @@ export interface StudentProfile {
   governorate_id: string | null;
   university_custom: string | null;
   specialization: string | null;
+  avatar_url?: string | null;
   referral_code: string;
   points_balance: number;
   preferred_lang: Language;

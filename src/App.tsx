@@ -19,15 +19,18 @@ import { MainHeader } from './components/MainHeader.tsx';
 import { BottomNav } from './components/BottomNav.tsx';
 import { NotificationsDrawer } from './components/NotificationsDrawer.tsx';
 import { OffersView } from './components/OffersView.tsx';
+import { FavoritesView } from './components/FavoritesView.tsx';
 import { NewsView } from './components/NewsView.tsx';
 import { AIStudyView } from './components/AIStudyView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { ComplaintsView } from './components/ComplaintsView.tsx';
 import { AuthModal, type AuthMode } from './components/AuthModal.tsx';
+import { GuestGateModal } from './components/GuestGateModal.tsx';
 import { GeometricBackdrop } from './components/GeometricBackdrop.tsx';
 
 export default function App() {
   const {
+    session,
     user,
     studentInfo,
     isAuthenticated,
@@ -39,6 +42,7 @@ export default function App() {
 
   const [showSplash, setShowSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('offers');
+  const [profileSubView, setProfileSubView] = useState<'menu' | 'favorites'>('menu');
   const [lang, setLang] = useState<Language>(() => {
     try {
       return localStorage.getItem('tullab_lang') === 'en' ? 'en' : 'ar';
@@ -60,13 +64,16 @@ export default function App() {
     open: false,
     mode: 'login',
   });
+  const [guestGateOpen, setGuestGateOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Supabase live data states (honestly empty when unconfigured)
   const [loadingPublic, setLoadingPublic] = useState(false);
+  const [loadingFavorites, setLoadingFavorites] = useState(false);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [news, setNews] = useState<NewsRecord[]>([]);
   const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const [favoriteOffers, setFavoriteOffers] = useState<OfferRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [complaints, setComplaints] = useState<ComplaintRecord[]>([]);
   const [transactions, setTransactions] = useState<PointsTransaction[]>([]);
@@ -146,31 +153,66 @@ export default function App() {
   const loadUserData = useCallback(async (userId: string) => {
     if (!isSupabaseConfigured || !supabase) return;
     const seq = ++userDataSeqRef.current;
-    const [favRes, notifRes, compRes, txRes] = await Promise.all([
-      supabase.from('favorite_offers').select('offer_id').eq('user_id', userId),
-      supabase
-        .from('notifications')
-        .select('id, title_ar, title_en, body_ar, body_en, category, action_tab, is_read, created_at')
-        .order('created_at', { ascending: false })
-        .limit(40),
-      supabase
-        .from('complaints')
-        .select('id, reference_number, category, subject, details, status, admin_response, created_at')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('points_transactions')
-        .select('id, tx_type, points, description_ar, description_en, created_at')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(30),
-    ]);
+    setLoadingFavorites(true);
+    try {
+      const [favRes, notifRes, compRes, txRes] = await Promise.all([
+        supabase
+          .from('favorite_offers')
+          .select(
+            'offer_id, offer:offers(id, business_id, governorate_id, category, title_ar, title_en, description_ar, description_en, discount_percentage, discount_label_ar, discount_label_en, redemption_instructions_ar, redemption_instructions_en, discount_code, image_url, expires_at, is_featured, business:businesses(name_ar, name_en, address_ar, address_en, logo_url, latitude, longitude))'
+          )
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('notifications')
+          .select('id, title_ar, title_en, body_ar, body_en, category, action_tab, is_read, created_at')
+          .order('created_at', { ascending: false })
+          .limit(40),
+        supabase
+          .from('complaints')
+          .select(
+            'id, reference_number, category, subject, details, full_name, governorate_id, contact_phone, status, admin_response, created_at'
+          )
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('points_transactions')
+          .select('id, tx_type, points, description_ar, description_en, created_at')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(30),
+      ]);
 
-    if (seq !== userDataSeqRef.current) return;
-    if (favRes.data) setFavoriteIds(favRes.data.map((f) => f.offer_id as string));
-    if (notifRes.data) setNotifications(notifRes.data as NotificationRecord[]);
-    if (compRes.data) setComplaints(compRes.data as ComplaintRecord[]);
-    if (txRes.data) setTransactions(txRes.data as PointsTransaction[]);
+      let complaintRows: ComplaintRecord[] | null = compRes.data as ComplaintRecord[] | null;
+      if (compRes.error && (compRes.error.code === '42703' || compRes.error.code === 'PGRST204')) {
+        // Fallback so existing complaints stay visible before migration 0004 is applied
+        const legacyCompRes = await supabase
+          .from('complaints')
+          .select('id, reference_number, category, subject, details, status, admin_response, created_at')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false });
+        if (legacyCompRes.data) {
+          complaintRows = legacyCompRes.data as ComplaintRecord[];
+        }
+      }
+
+      if (seq !== userDataSeqRef.current) return;
+      if (favRes.data) {
+        const rows = favRes.data as unknown as Array<{
+          offer_id: string;
+          offer: OfferRecord | null;
+        }>;
+        setFavoriteIds(rows.map((r) => r.offer_id));
+        setFavoriteOffers(rows.map((r) => r.offer).filter((o): o is OfferRecord => Boolean(o)));
+      }
+      if (notifRes.data) setNotifications(notifRes.data as NotificationRecord[]);
+      if (complaintRows) setComplaints(complaintRows);
+      if (txRes.data) setTransactions(txRes.data as PointsTransaction[]);
+    } finally {
+      if (seq === userDataSeqRef.current) {
+        setLoadingFavorites(false);
+      }
+    }
   }, []);
 
   // Load public data once on startup
@@ -185,30 +227,59 @@ export default function App() {
     } else {
       userDataSeqRef.current += 1;
       setFavoriteIds([]);
+      setFavoriteOffers([]);
+      setLoadingFavorites(false);
       setComplaints([]);
       setTransactions([]);
       setNotifications([]);
+      setProfileSubView('menu');
     }
   }, [user?.id, loadUserData]);
 
+  const handleRequireAuth = useCallback(() => {
+    setGuestGateOpen(true);
+  }, []);
+
   const handleToggleFavorite = async (offerId: string) => {
     if (!user || !supabase) {
-      setAuthModal({ open: true, mode: 'login' });
+      setGuestGateOpen(true);
       return;
     }
     const exists = favoriteIds.includes(offerId);
+    const prevIds = favoriteIds;
+    const prevFavOffers = favoriteOffers;
+
     if (exists) {
       setFavoriteIds((prev) => prev.filter((id) => id !== offerId));
-      await supabase
+      setFavoriteOffers((prev) => prev.filter((o) => o.id !== offerId));
+      const { error } = await supabase
         .from('favorite_offers')
         .delete()
         .eq('user_id', user.id)
         .eq('offer_id', offerId);
+      if (error) {
+        setFavoriteIds(prevIds);
+        setFavoriteOffers(prevFavOffers);
+        showToast(strings.offers.favoriteError);
+        return;
+      }
+      showToast(strings.offers.favoriteRemoved);
     } else {
+      const matchedOffer = offers.find((o) => o.id === offerId);
       setFavoriteIds((prev) => [...prev, offerId]);
-      await supabase
+      if (matchedOffer) {
+        setFavoriteOffers((prev) => [matchedOffer, ...prev.filter((o) => o.id !== offerId)]);
+      }
+      const { error } = await supabase
         .from('favorite_offers')
         .insert({ user_id: user.id, offer_id: offerId });
+      if (error) {
+        setFavoriteIds(prevIds);
+        setFavoriteOffers(prevFavOffers);
+        showToast(strings.offers.favoriteError);
+        return;
+      }
+      showToast(strings.offers.favoriteAdded);
     }
   };
 
@@ -227,10 +298,19 @@ export default function App() {
     await signOut();
     userDataSeqRef.current += 1;
     setFavoriteIds([]);
+    setFavoriteOffers([]);
     setComplaints([]);
     setTransactions([]);
     setNotifications([]);
+    setProfileSubView('menu');
     showToast(lang === 'ar' ? 'تم تسجيل الخروج بنجاح.' : 'Signed out successfully.');
+  };
+
+  const handleChangeTab = (tab: NavTab) => {
+    setActiveTab(tab);
+    if (tab === 'profile') {
+      setProfileSubView('menu');
+    }
   };
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
@@ -249,8 +329,13 @@ export default function App() {
         isAuthenticated={isAuthenticated}
         authLoading={authLoading}
         studentName={studentInfo?.fullName ?? null}
+        avatarUrl={studentInfo?.avatarUrl ?? null}
         onOpenNotifications={() => setNotificationsOpen(true)}
-        onOpenProfile={() => setActiveTab('profile')}
+        onOpenProfile={() => {
+          setActiveTab('profile');
+          setProfileSubView('menu');
+        }}
+        onOpenLogin={() => setAuthModal({ open: true, mode: 'login' })}
         onGoHome={() => setActiveTab('offers')}
       />
 
@@ -270,21 +355,47 @@ export default function App() {
         )}
 
         {activeTab === 'ai' && (
-          <AIStudyView lang={lang} isOnline={isOnline} onNotify={showToast} />
+          <AIStudyView
+            lang={lang}
+            isOnline={isOnline}
+            isAuthenticated={isAuthenticated}
+            userId={user?.id ?? null}
+            accessToken={session?.access_token ?? null}
+            onRequireAuth={handleRequireAuth}
+            onOpenLogin={() => setAuthModal({ open: true, mode: 'login' })}
+            onOpenRegister={() => setAuthModal({ open: true, mode: 'register' })}
+            onNotify={showToast}
+          />
         )}
 
-        {activeTab === 'profile' && (
+        {activeTab === 'profile' && profileSubView === 'menu' && (
           <ProfileView
             lang={lang}
             theme={theme}
             notificationsEnabled={notificationsEnabled}
             transactions={transactions}
+            favoriteCount={favoriteIds.length}
+            onOpenFavorites={() => setProfileSubView('favorites')}
             onToggleLanguage={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
             onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
             onToggleNotifications={() => setNotificationsEnabled((prev) => !prev)}
             onOpenAuth={(mode) => setAuthModal({ open: true, mode })}
+            onRequireAuth={handleRequireAuth}
             onLogout={handleLogout}
             onNotify={showToast}
+          />
+        )}
+
+        {activeTab === 'profile' && profileSubView === 'favorites' && (
+          <FavoritesView
+            lang={lang}
+            isAuthenticated={isAuthenticated}
+            loading={loadingFavorites}
+            favoriteOffers={favoriteOffers}
+            onBack={() => setProfileSubView('menu')}
+            onBrowseOffers={() => setActiveTab('offers')}
+            onOpenLogin={() => setAuthModal({ open: true, mode: 'login' })}
+            onRemoveFavorite={handleToggleFavorite}
           />
         )}
 
@@ -297,20 +408,38 @@ export default function App() {
               if (user?.id) void loadUserData(user.id);
             }}
             onOpenLogin={() => setAuthModal({ open: true, mode: 'login' })}
+            onOpenRegister={() => setAuthModal({ open: true, mode: 'register' })}
             onNotify={showToast}
           />
         )}
       </main>
 
-      <BottomNav activeTab={activeTab} onChangeTab={setActiveTab} lang={lang} />
+      <BottomNav activeTab={activeTab} onChangeTab={handleChangeTab} lang={lang} />
 
       <NotificationsDrawer
         open={notificationsOpen}
         onClose={() => setNotificationsOpen(false)}
         lang={lang}
+        isAuthenticated={isAuthenticated}
         notifications={notifications}
         onMarkAllRead={handleMarkAllRead}
         onNavigateTab={setActiveTab}
+        onOpenLogin={() => setAuthModal({ open: true, mode: 'login' })}
+        onOpenRegister={() => setAuthModal({ open: true, mode: 'register' })}
+      />
+
+      <GuestGateModal
+        open={guestGateOpen}
+        lang={lang}
+        onClose={() => setGuestGateOpen(false)}
+        onLogin={() => {
+          setGuestGateOpen(false);
+          setAuthModal({ open: true, mode: 'login' });
+        }}
+        onRegister={() => {
+          setGuestGateOpen(false);
+          setAuthModal({ open: true, mode: 'register' });
+        }}
       />
 
       <AuthModal

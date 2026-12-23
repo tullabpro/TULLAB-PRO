@@ -29,6 +29,12 @@ export interface ProfileUpdateResult {
   missingTable?: boolean;
 }
 
+export interface AvatarUploadResult {
+  ok: boolean;
+  avatarUrl?: string;
+  error?: string;
+}
+
 export interface DisplayStudentInfo {
   id: string;
   fullName: string;
@@ -37,6 +43,7 @@ export interface DisplayStudentInfo {
   governorateCode: string;
   university: string;
   specialization: string;
+  avatarUrl: string | null;
   createdAt: string | null;
   pointsBalance: number | null;
   referralCode: string | null;
@@ -58,6 +65,7 @@ interface AuthContextValue {
   clearPasswordRecoveryRequest: () => void;
   refreshProfile: () => Promise<void>;
   updateProfile: (input: ProfileUpdateInput, lang: Language) => Promise<ProfileUpdateResult>;
+  uploadAvatar: (file: File, lang: Language) => Promise<AvatarUploadResult>;
   signOut: () => Promise<void>;
   resolveGovernorateLabel: (codeOrId: string | null | undefined, lang: Language) => string;
 }
@@ -69,6 +77,24 @@ function isMissingTableError(error: { code?: string; message?: string } | null):
   if (error.code === 'PGRST205' || error.code === '42P01') return true;
   const msg = (error.message || '').toLowerCase();
   return msg.includes('could not find the table') || msg.includes('does not exist');
+}
+
+const ALLOWED_AVATAR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
+function getSafeAvatarUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function readMetaString(user: User, key: string): string {
@@ -358,6 +384,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile?.university_custom ?? readMetaString(user, 'university_name'),
       specialization:
         profile?.specialization ?? readMetaString(user, 'specialization'),
+      avatarUrl: getSafeAvatarUrl(profile?.avatar_url ?? readMetaString(user, 'avatar_url')),
       createdAt: profile?.created_at || user.created_at || null,
       pointsBalance: profile ? profile.points_balance : null,
       referralCode: profile?.referral_code || null,
@@ -377,11 +404,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
       }
 
-      const cleanName = input.full_name.trim();
-      const cleanPhone = input.phone.trim();
+      const cleanName = input.full_name.trim().slice(0, 120);
+      const cleanPhone = input.phone.trim().slice(0, 30);
       const cleanGovCode = input.governorate_code.trim();
-      const cleanUniversity = input.university_custom.trim();
-      const cleanSpecialization = input.specialization.trim();
+      const cleanUniversity = input.university_custom.trim().slice(0, 160);
+      const cleanSpecialization = input.specialization.trim().slice(0, 160);
 
       if (!cleanName) {
         return {
@@ -418,22 +445,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           savedRow = (data as StudentProfile | null) ?? null;
           dbError = error;
         } else {
-          const { data, error } = await supabase
+          // Ensure row exists without overwriting protected fields if already created concurrently
+          const { data: existingRow, error: checkErr } = await supabase
             .from('profiles')
-            .upsert(
-              {
+            .select('id')
+            .eq('id', user.id)
+            .maybeSingle();
+
+          if (checkErr) {
+            dbError = checkErr;
+          } else if (existingRow) {
+            const { data, error } = await supabase
+              .from('profiles')
+              .update(updatePayload)
+              .eq('id', user.id)
+              .select('*')
+              .single();
+            savedRow = (data as StudentProfile | null) ?? null;
+            dbError = error;
+          } else {
+            const { data, error } = await supabase
+              .from('profiles')
+              .insert({
                 id: user.id,
                 email: user.email || '',
                 role: 'student',
                 points_balance: 0,
                 ...updatePayload,
-              },
-              { onConflict: 'id' }
-            )
-            .select('*')
-            .single();
-          savedRow = (data as StudentProfile | null) ?? null;
-          dbError = error;
+              })
+              .select('*')
+              .single();
+            savedRow = (data as StudentProfile | null) ?? null;
+            dbError = error;
+          }
         }
 
         if (dbError) {
@@ -503,6 +547,179 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [user, profile, loadGovernorates]
   );
 
+  const uploadAvatar = useCallback(
+    async (file: File, lang: Language): Promise<AvatarUploadResult> => {
+      if (!isSupabaseConfigured || !supabase || !user) {
+        return {
+          ok: false,
+          error:
+            lang === 'ar'
+              ? 'يرجى تسجيل الدخول أولاً لتغيير صورة الحساب.'
+              : 'Please sign in first to update your profile photo.',
+        };
+      }
+
+      if (!ALLOWED_AVATAR_TYPES.has(file.type)) {
+        return {
+          ok: false,
+          error:
+            lang === 'ar'
+              ? 'يرجى اختيار صورة بصيغة JPG أو PNG أو WEBP فقط.'
+              : 'Please select a JPG, PNG, or WEBP image only.',
+        };
+      }
+
+      if (file.size <= 0 || file.size > MAX_AVATAR_BYTES) {
+        return {
+          ok: false,
+          error:
+            lang === 'ar'
+              ? 'حجم الصورة يجب ألا يتجاوز 2 ميجابايت.'
+              : 'Image size must not exceed 2 MB.',
+        };
+      }
+
+      const extMap: Record<string, string> = {
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+      };
+      const ext = extMap[file.type] || 'jpg';
+      const storagePath = `${user.id}/avatar.${ext}`;
+
+      try {
+        const { error: uploadError } = await supabase.storage
+          .from('avatars')
+          .upload(storagePath, file, {
+            upsert: true,
+            contentType: file.type,
+            cacheControl: '3600',
+          });
+
+        if (uploadError) {
+          if (import.meta.env.DEV) {
+            console.warn('[TULLAB PRO Avatar] upload failed', {
+              message: uploadError.message,
+            });
+          }
+          return {
+            ok: false,
+            error:
+              lang === 'ar'
+                ? 'تعذر رفع الصورة حالياً. يرجى المحاولة لاحقاً.'
+                : 'Unable to upload the image right now. Please try again later.',
+          };
+        }
+
+        const { data: pub } = supabase.storage.from('avatars').getPublicUrl(storagePath);
+        const versionedUrl = `${pub.publicUrl}?v=${Date.now()}`;
+        const safeUrl = getSafeAvatarUrl(versionedUrl);
+        if (!safeUrl) {
+          return {
+            ok: false,
+            error:
+              lang === 'ar'
+                ? 'تعذر حفظ رابط الصورة حالياً.'
+                : 'Unable to save the image URL right now.',
+          };
+        }
+
+        let savedRow: StudentProfile | null = null;
+        let dbErr: { code?: string; message?: string } | null = null;
+
+        if (profile) {
+          const { data, error } = await supabase
+            .from('profiles')
+            .update({ avatar_url: safeUrl })
+            .eq('id', user.id)
+            .select('*')
+            .single();
+          savedRow = (data as StudentProfile | null) ?? null;
+          dbErr = error;
+        } else {
+          const { data: existingRow, error: checkErr } = await supabase
+            .from('profiles')
+            .select('id')
+            .eq('id', user.id)
+            .maybeSingle();
+
+          if (checkErr) {
+            dbErr = checkErr;
+          } else if (existingRow) {
+            const { data, error } = await supabase
+              .from('profiles')
+              .update({ avatar_url: safeUrl })
+              .eq('id', user.id)
+              .select('*')
+              .single();
+            savedRow = (data as StudentProfile | null) ?? null;
+            dbErr = error;
+          } else {
+            const fallbackName =
+              readMetaString(user, 'full_name') ||
+              user.email?.split('@')[0] ||
+              'Student';
+            const { data, error } = await supabase
+              .from('profiles')
+              .insert({
+                id: user.id,
+                full_name: fallbackName,
+                email: user.email || '',
+                avatar_url: safeUrl,
+                role: 'student',
+                points_balance: 0,
+              })
+              .select('*')
+              .single();
+            savedRow = (data as StudentProfile | null) ?? null;
+            dbErr = error;
+          }
+        }
+
+        if (dbErr) {
+          if (import.meta.env.DEV) {
+            console.warn('[TULLAB PRO Avatar] profile update failed', {
+              code: dbErr.code,
+              message: dbErr.message,
+            });
+          }
+          return {
+            ok: false,
+            error:
+              lang === 'ar'
+                ? 'تم رفع الصورة ولكن تعذر حفظها في الملف الشخصي حالياً.'
+                : 'Image uploaded, but could not save it to your profile right now.',
+          };
+        }
+
+        const { data: updatedAuth } = await supabase.auth.updateUser({
+          data: { avatar_url: safeUrl },
+        });
+
+        if (mountedRef.current) {
+          if (savedRow) setProfile(savedRow as StudentProfile);
+          if (updatedAuth?.user) setUser(updatedAuth.user);
+        }
+
+        return { ok: true, avatarUrl: safeUrl };
+      } catch (err) {
+        if (import.meta.env.DEV) {
+          console.error('[TULLAB PRO Avatar] unexpected error', {
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return {
+          ok: false,
+          error:
+            lang === 'ar'
+              ? 'حدث خطأ أثناء رفع الصورة. يرجى المحاولة لاحقاً.'
+              : 'An error occurred while uploading the image. Please try again later.',
+        };
+      }
+    },
+    [user, profile]
+  );
+
   const signOut = useCallback(async () => {
     requestSeqRef.current += 1;
     activeUserIdRef.current = null;
@@ -539,6 +756,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearPasswordRecoveryRequest,
       refreshProfile,
       updateProfile,
+      uploadAvatar,
       signOut,
       resolveGovernorateLabel,
     }),
@@ -556,6 +774,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearPasswordRecoveryRequest,
       refreshProfile,
       updateProfile,
+      uploadAvatar,
       signOut,
       resolveGovernorateLabel,
     ]

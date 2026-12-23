@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Search,
   MapPin,
@@ -9,9 +9,11 @@ import {
   Check,
   X,
   Store,
+  Loader2,
 } from 'lucide-react';
 import type { Language, OfferCategory, OfferRecord } from '../types.ts';
 import { OFFER_CATEGORIES, SYRIAN_GOVERNORATES } from '../data/syria.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 import { t } from '../data/i18n.ts';
 
 interface OffersViewProps {
@@ -35,6 +37,11 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function formatDistance(km: number, lang: Language): string {
+  const rounded = km < 1 ? km.toFixed(2) : km.toFixed(1);
+  return `${rounded} ${t(lang).offers.distanceKm}`;
+}
+
 export function OffersView({
   lang,
   offers,
@@ -43,70 +50,104 @@ export function OffersView({
   onToggleFavorite,
 }: OffersViewProps) {
   const strings = t(lang);
+  const { governorates } = useAuth();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<OfferCategory>('all');
   const [governorate, setGovernorate] = useState<string>('all');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [locating, setLocating] = useState(false);
   const [geoMessage, setGeoMessage] = useState<string | null>(null);
   const [selectedOffer, setSelectedOffer] = useState<OfferRecord | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const governorateOptions = governorates.length > 0 ? governorates : SYRIAN_GOVERNORATES;
+
   const handleNearby = () => {
+    if (coords) {
+      setCoords(null);
+      setGeoMessage(null);
+      return;
+    }
     if (!navigator.geolocation) {
       setGeoMessage(strings.offers.nearbyDenied);
       return;
     }
+    setLocating(true);
+    setGeoMessage(strings.offers.nearbyLoading);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude });
-        setGeoMessage(strings.offers.nearbyReady);
+        const nextCoords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        setCoords(nextCoords);
+        setLocating(false);
+        const hasAnyCoords = offers.some(
+          (o) => o.business?.latitude != null && o.business?.longitude != null
+        );
+        setGeoMessage(
+          offers.length > 0 && !hasAnyCoords
+            ? strings.offers.nearbyNoCoords
+            : strings.offers.nearbyReady
+        );
       },
       () => {
+        setLocating(false);
+        setCoords(null);
         setGeoMessage(strings.offers.nearbyDenied);
       },
-      { timeout: 8000 }
+      { timeout: 10000, maximumAge: 60000 }
     );
+  };
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    searchInputRef.current?.focus();
+  };
+
+  const handleClearSearch = () => {
+    setSearch('');
+    searchInputRef.current?.focus();
   };
 
   const filteredOffers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = offers.filter((o) => {
-      if (category !== 'all' && o.category !== category) return false;
-      if (governorate !== 'all' && o.governorate_id !== governorate) return false;
-      if (favoritesOnly && !favoriteIds.includes(o.id)) return false;
-      if (q) {
-        const hay = [
-          o.title_ar,
-          o.title_en,
-          o.description_ar,
-          o.description_en,
-          o.business?.name_ar,
-          o.business?.name_en,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const list = offers
+      .filter((o) => {
+        if (category !== 'all' && o.category !== category) return false;
+        if (governorate !== 'all' && o.governorate_id !== governorate) return false;
+        if (q) {
+          const hay = [
+            o.title_ar,
+            o.title_en,
+            o.description_ar,
+            o.description_en,
+            o.business?.name_ar,
+            o.business?.name_en,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .map((o) => ({
+        offer: o,
+        distanceKm:
+          coords && o.business?.latitude != null && o.business?.longitude != null
+            ? haversineKm(coords.lat, coords.lon, o.business.latitude, o.business.longitude)
+            : null,
+      }));
 
     if (coords) {
       return [...list].sort((a, b) => {
-        const da =
-          a.business?.latitude != null && a.business?.longitude != null
-            ? haversineKm(coords.lat, coords.lon, a.business.latitude, a.business.longitude)
-            : Number.MAX_SAFE_INTEGER;
-        const db =
-          b.business?.latitude != null && b.business?.longitude != null
-            ? haversineKm(coords.lat, coords.lon, b.business.latitude, b.business.longitude)
-            : Number.MAX_SAFE_INTEGER;
+        const da = a.distanceKm ?? Number.MAX_SAFE_INTEGER;
+        const db = b.distanceKm ?? Number.MAX_SAFE_INTEGER;
         return da - db;
       });
     }
     return list;
-  }, [offers, category, governorate, favoritesOnly, favoriteIds, search, coords]);
+  }, [offers, category, governorate, search, coords]);
 
   const copyDiscountCode = async (code: string) => {
     try {
@@ -145,19 +186,61 @@ export function OffersView({
         </div>
       </section>
 
-      {/* Search & Controls */}
+      {/* Search, Nearby & Governorate Controls */}
       <section className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="relative md:col-span-6">
-            <Search className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-3.5 h-4 w-4 text-[#7B7890]" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={strings.offers.searchPlaceholder}
-              className="w-full h-11 rounded-xl bg-white dark:bg-[#1A1730] ps-10 pe-4 text-sm text-[#20202A] dark:text-white placeholder:text-[#8E8BA3] border border-[#E6E2F2] dark:border-[#2C2748] focus:outline-none focus:ring-2 focus:ring-[#7655D9]"
-            />
-          </div>
+          <form onSubmit={handleSearchSubmit} className="md:col-span-9 flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-3.5 h-4 w-4 text-[#7B7890]" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={strings.offers.searchPlaceholder}
+                aria-label={strings.offers.searchPlaceholder}
+                className="w-full h-11 rounded-xl bg-white dark:bg-[#1A1730] ps-10 pe-9 text-sm text-[#20202A] dark:text-white placeholder:text-[#8E8BA3] border border-[#E6E2F2] dark:border-[#2C2748] focus:outline-none focus:ring-2 focus:ring-[#7655D9]"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  aria-label={strings.offers.clearSearch}
+                  className="absolute top-1/2 -translate-y-1/2 end-2.5 flex h-6 w-6 items-center justify-center rounded-full text-[#7B7890] hover:bg-[#F3EFFC] dark:hover:bg-[#272245]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="submit"
+                className="flex-1 sm:flex-none h-11 rounded-xl px-4 bg-[#7655D9] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#6342CA] shadow-sm transition-colors whitespace-nowrap"
+              >
+                <Search className="h-4 w-4" />
+                {strings.offers.searchButton}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleNearby}
+                disabled={locating}
+                className={`flex-1 sm:flex-none h-11 rounded-xl px-4 text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors whitespace-nowrap disabled:opacity-60 ${
+                  coords
+                    ? 'bg-[#17152B] text-white border-[#17152B] dark:bg-[#BDA7FF] dark:text-[#17152B] dark:border-[#BDA7FF]'
+                    : 'bg-white dark:bg-[#1A1730] text-[#20202A] dark:text-[#EAE7F5] border-[#E6E2F2] dark:border-[#2C2748] hover:border-[#BDA7FF]'
+                }`}
+              >
+                {locating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Navigation className="h-4 w-4" />
+                )}
+                {coords ? strings.offers.nearbyClear : strings.offers.nearby}
+              </button>
+            </div>
+          </form>
 
           <div className="relative md:col-span-3">
             <MapPin className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-3.5 h-4 w-4 text-[#7655D9] dark:text-[#BDA7FF]" />
@@ -168,44 +251,28 @@ export function OffersView({
               className="w-full h-11 rounded-xl bg-white dark:bg-[#1A1730] ps-10 pe-3 text-sm text-[#20202A] dark:text-white border border-[#E6E2F2] dark:border-[#2C2748] focus:outline-none focus:ring-2 focus:ring-[#7655D9]"
             >
               <option value="all">{strings.offers.allGovernorates}</option>
-              {SYRIAN_GOVERNORATES.map((g) => (
+              {governorateOptions.map((g) => (
                 <option key={g.code} value={g.id}>
                   {lang === 'ar' ? g.name_ar : g.name_en}
                 </option>
               ))}
             </select>
           </div>
-
-          <div className="flex items-center gap-2 md:col-span-3">
-            <button
-              type="button"
-              onClick={() => setFavoritesOnly((prev) => !prev)}
-              className={`flex-1 h-11 rounded-xl px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors whitespace-nowrap ${
-                favoritesOnly
-                  ? 'bg-[#7655D9] text-white border-[#7655D9]'
-                  : 'bg-white dark:bg-[#1A1730] text-[#20202A] dark:text-[#EAE7F5] border-[#E6E2F2] dark:border-[#2C2748] hover:border-[#BDA7FF]'
-              }`}
-            >
-              <Heart className={`h-4 w-4 ${favoritesOnly ? 'fill-white' : ''}`} />
-              {strings.offers.favoritesOnly}
-            </button>
-            <button
-              type="button"
-              onClick={handleNearby}
-              className={`flex-1 h-11 rounded-xl px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors whitespace-nowrap ${
-                coords
-                  ? 'bg-[#17152B] text-white border-[#17152B] dark:bg-[#BDA7FF] dark:text-[#17152B]'
-                  : 'bg-white dark:bg-[#1A1730] text-[#20202A] dark:text-[#EAE7F5] border-[#E6E2F2] dark:border-[#2C2748] hover:border-[#BDA7FF]'
-              }`}
-            >
-              <Navigation className="h-4 w-4" />
-              {strings.offers.nearby}
-            </button>
-          </div>
         </div>
 
-        {geoMessage && (
-          <p className="text-xs font-medium text-[#7655D9] dark:text-[#BDA7FF]">{geoMessage}</p>
+        {(geoMessage || (search.trim() && offers.length > 0)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            {geoMessage ? (
+              <p className="font-medium text-[#7655D9] dark:text-[#BDA7FF]">{geoMessage}</p>
+            ) : (
+              <span />
+            )}
+            {search.trim() && offers.length > 0 && (
+              <span className="font-semibold text-[#6B6880] dark:text-[#A6A2BE] font-mono-num">
+                {filteredOffers.length} {strings.offers.resultsCount}
+              </span>
+            )}
+          </div>
         )}
 
         {/* Interactive Category Tabs */}
@@ -230,7 +297,7 @@ export function OffersView({
         </div>
       </section>
 
-      {/* Offers Grid or Honest Empty State */}
+      {/* Offers Grid or Clean Empty State */}
       {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
@@ -248,13 +315,23 @@ export function OffersView({
           <h2 className="text-lg font-bold text-[#17152B] dark:text-white">
             {offers.length === 0 ? strings.offers.emptyTitle : strings.offers.noFilterMatches}
           </h2>
-          <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#626074] dark:text-[#B5B0CC]">
-            {strings.offers.emptyBody}
-          </p>
+          {offers.length > 0 && (search.trim() || category !== 'all' || governorate !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setCategory('all');
+                setGovernorate('all');
+              }}
+              className="mt-4 inline-flex h-10 items-center justify-center rounded-xl bg-[#F3EFFC] dark:bg-[#272245] px-4 text-xs font-bold text-[#7655D9] dark:text-[#BDA7FF] hover:bg-[#EAE3FA] dark:hover:bg-[#312A56] transition-colors"
+            >
+              {strings.offers.clearSearch}
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredOffers.map((offer) => {
+          {filteredOffers.map(({ offer, distanceKm }) => {
             const isFav = favoriteIds.includes(offer.id);
             const title = lang === 'ar' ? offer.title_ar : offer.title_en;
             const businessName =
@@ -309,6 +386,12 @@ export function OffersView({
                   <p className="mt-1 text-xs leading-relaxed text-[#626074] dark:text-[#B5B0CC] line-clamp-2 flex-1">
                     {lang === 'ar' ? offer.description_ar : offer.description_en}
                   </p>
+                  {distanceKm != null && (
+                    <p className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#7655D9] dark:text-[#BDA7FF] font-mono-num">
+                      <MapPin className="h-3.5 w-3.5" />
+                      {formatDistance(distanceKm, lang)}
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedOffer(offer)}
@@ -352,6 +435,15 @@ export function OffersView({
             <p className="mt-3 text-sm leading-relaxed text-[#4F4D62] dark:text-[#C5C0DC]">
               {lang === 'ar' ? selectedOffer.description_ar : selectedOffer.description_en}
             </p>
+
+            {(selectedOffer.business?.address_ar || selectedOffer.business?.address_en) && (
+              <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-[#6B6880] dark:text-[#A6A2BE]">
+                <MapPin className="h-4 w-4 text-[#7655D9] dark:text-[#BDA7FF] shrink-0" />
+                {lang === 'ar'
+                  ? selectedOffer.business.address_ar
+                  : selectedOffer.business.address_en}
+              </p>
+            )}
 
             {(selectedOffer.redemption_instructions_ar ||
               selectedOffer.redemption_instructions_en) && (

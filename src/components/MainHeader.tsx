@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Bell, User } from 'lucide-react';
 import type { Language } from '../types.ts';
 import { t } from '../data/i18n.ts';
@@ -8,8 +9,10 @@ interface MainHeaderProps {
   isAuthenticated: boolean;
   authLoading: boolean;
   studentName: string | null;
+  avatarUrl?: string | null;
   onOpenNotifications: () => void;
   onOpenProfile: () => void;
+  onOpenLogin?: () => void;
   onGoHome: () => void;
 }
 
@@ -19,12 +22,19 @@ export function MainHeader({
   isAuthenticated,
   authLoading,
   studentName,
+  avatarUrl,
   onOpenNotifications,
   onOpenProfile,
+  onOpenLogin,
   onGoHome,
 }: MainHeaderProps) {
   const strings = t(lang);
   const initial = studentName?.trim().charAt(0).toUpperCase() || 'T';
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
 
   return (
     <header className="no-print fixed top-0 inset-x-0 z-40 h-14 bg-white/95 dark:bg-[#1A1730]/95 backdrop-blur-md shadow-[0_2px_14px_rgba(23,21,43,0.06)] dark:shadow-[0_2px_14px_rgba(0,0,0,0.35)] border-b border-[#ECE9F6] dark:border-[#2C2748] pt-safe">
@@ -73,6 +83,16 @@ export function MainHeader({
             )}
           </button>
 
+          {!authLoading && !isAuthenticated && onOpenLogin && (
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="h-9 px-3 rounded-xl bg-[#7655D9] text-white text-xs font-bold hover:bg-[#6342CA] transition-colors whitespace-nowrap shrink-0"
+            >
+              {strings.guest.headerLogin}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenProfile}
@@ -82,9 +102,19 @@ export function MainHeader({
             {authLoading ? (
               <span className="h-8 w-8 rounded-full bg-[#ECE9F6] dark:bg-[#2C2748] animate-pulse" />
             ) : isAuthenticated ? (
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#7655D9] text-xs font-bold text-white">
-                {initial}
-              </span>
+              avatarUrl && !imgFailed ? (
+                <img
+                  src={avatarUrl}
+                  alt={studentName || strings.nav.profile}
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="h-8 w-8 rounded-full object-cover ring-2 ring-[#7655D9]/35"
+                />
+              ) : (
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#7655D9] text-xs font-bold text-white">
+                  {initial}
+                </span>
+              )
             ) : (
               <User className="h-[22px] w-[22px]" strokeWidth={1.9} />
             )}
